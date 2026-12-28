@@ -12,7 +12,7 @@ export function App() {
     )
   }
   return (
-    <div className="app">
+    <div className="app in-game">
       <GameScreen game={game} />
     </div>
   )

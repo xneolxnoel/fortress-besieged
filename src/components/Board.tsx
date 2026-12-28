@@ -44,6 +44,8 @@ interface BoardProps {
   state: GameState
   interactive: boolean
   onMove: (move: Move) => void
+  /** Shown under the board in place of the step counts (so it never shifts the layout). */
+  note?: string
 }
 
 interface Hover {
@@ -57,7 +59,7 @@ interface Anchor {
   y: number
 }
 
-export function Board({ state, interactive, onMove }: BoardProps) {
+export function Board({ state, interactive, onMove, note }: BoardProps) {
   const svgRef = useRef<SVGSVGElement>(null)
   const [hover, setHover] = useState<Hover | null>(null)
   const pointerTypeRef = useRef<PointerEvent['pointerType']>('mouse')
@@ -293,7 +295,8 @@ export function Board({ state, interactive, onMove }: BoardProps) {
 
         {placedWalls}
 
-        {lastMove && <LastMoveMarker move={lastMove} />}
+        {/* Keyed by move number so its fade-in replays for every move */}
+        {lastMove && <LastMoveMarker key={state.history.length} move={lastMove} />}
 
         {hover && (
           <GhostWall
@@ -337,10 +340,8 @@ export function Board({ state, interactive, onMove }: BoardProps) {
         ))}
       </svg>
 
-      <div className="path-readout">
-        <PathInfo state={state} />
-      </div>
-      {awaitConfirm && hover && (
+      {/* The confirm bar takes the readout's place, so it stays on screen on short displays. */}
+      {awaitConfirm && hover ? (
         <div className="touch-actions">
           <button type="button" onClick={flipGhostOrientation} title="Flip wall orientation">
             ⇄ Flip
@@ -351,6 +352,10 @@ export function Board({ state, interactive, onMove }: BoardProps) {
           <button type="button" onClick={cancelGhostWall} title="Cancel">
             ✕
           </button>
+        </div>
+      ) : (
+        <div className="path-readout">
+          {note ? <span className="path-info note">{note}</span> : <PathInfo state={state} />}
         </div>
       )}
     </div>
@@ -478,16 +483,19 @@ function LastMoveMarker({ move }: { move: Move }) {
 }
 
 function Pawn({ player, pos, active }: { player: Player; pos: Cell; active: boolean }) {
-  const cx = pos.x + 0.5
-  const cy = 8.5 - pos.y
+  // Positioned with a CSS transform (px = viewBox units here) so a move slides via `transition`.
   return (
-    <g onClick={(e) => e.stopPropagation()}>
+    <g
+      className="pawn-group"
+      style={{ transform: `translate(${pos.x + 0.5}px, ${8.5 - pos.y}px)` }}
+      onClick={(e) => e.stopPropagation()}
+    >
       {/* Soft ground shadow under the piece — sells the raised-pawn look */}
-      <ellipse cx={cx} cy={cy + 0.27} rx={0.27} ry={0.09} fill="#000000" opacity={0.3} />
-      {active && <circle cx={cx} cy={cy} r={0.4} className="pawn-active" />}
+      <ellipse cx={0} cy={0.27} rx={0.27} ry={0.09} fill="#000000" opacity={0.3} />
+      {active && <circle cx={0} cy={0} r={0.4} className="pawn-active" />}
       <path
         d={PAWN_PATH}
-        transform={`translate(${cx} ${cy}) scale(0.95)`}
+        transform="scale(0.95)"
         className="pawn"
         fill={player === 'white' ? 'url(#pawnGradW)' : 'url(#pawnGradB)'}
         strokeLinejoin="round"

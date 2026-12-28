@@ -62,9 +62,9 @@ export function StartMenu({ initial, onStart }: StartMenuProps) {
           <section className="menu-block">
             <h2>3 · Your colour</h2>
             <div className="choice-row three">
-              <Choice on={side === 'white'} onClick={() => setSide('white')} title="White" sub="moves first" />
-              <Choice on={side === 'black'} onClick={() => setSide('black')} title="Black" sub="moves second" />
-              <Choice on={side === 'random'} onClick={() => setSide('random')} title="Random" sub="drawn each game" />
+              <Choice on={side === 'white'} onClick={() => setSide('white')} title="White" />
+              <Choice on={side === 'black'} onClick={() => setSide('black')} title="Black" />
+              <Choice on={side === 'random'} onClick={() => setSide('random')} title="Random" />
             </div>
           </section>
         </>

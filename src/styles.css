@@ -190,9 +190,28 @@ kbd {
 
 /* ---------------- Game screen ---------------- */
 
+/* The board is square and must fit the window without scrolling, so its size comes from the
+   height left over once everything stacked above and below it is subtracted (--chrome: page
+   padding, header, panel padding, the line under the board). The game column is then sized
+   around the board, which keeps header, board and sidebar aligned at any height. */
+.app.in-game {
+  --vh: 100vh;
+  --chrome: 148px;
+  --sidebar: 300px;
+  --board: max(240px, calc(var(--vh) - var(--chrome)));
+  padding-top: 16px;
+  padding-bottom: 16px;
+}
+@supports (height: 100dvh) {
+  .app.in-game {
+    --vh: 100dvh; /* excludes mobile browser toolbars */
+  }
+}
+
 .game {
   width: 100%;
-  max-width: 1040px;
+  /* board + its panel padding and border + gap + sidebar */
+  max-width: min(1040px, calc(var(--board) + 30px + 18px + var(--sidebar)));
 }
 
 .game-head {
@@ -234,7 +253,7 @@ kbd {
 
 .play-area {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 300px;
+  grid-template-columns: minmax(0, 1fr) var(--sidebar);
   gap: 18px;
   align-items: start;
 }
@@ -262,6 +281,43 @@ kbd {
 
 .wall {
   rx: 0.05;
+  /* Runs when a wall is added. Undo only ever removes walls, so it never replays. */
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: wall-drop 0.24s cubic-bezier(0.3, 0, 0.5, 1);
+}
+@keyframes wall-drop {
+  from {
+    opacity: 0;
+    transform: translateY(-0.35px) scale(1.18);
+  }
+}
+
+/* MIN_AI_THINK_MS in useGame.ts is longer than this, so your move lands before the reply. */
+.pawn-group {
+  transition: transform 0.24s cubic-bezier(0.3, 0, 0.2, 1);
+}
+
+/* The last-move outline waits for the piece to arrive. */
+.last-cell,
+.last-wall {
+  animation: marker-in 0.12s 0.2s backwards;
+}
+@keyframes marker-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wall,
+  .last-cell,
+  .last-wall {
+    animation: none;
+  }
+  .pawn-group {
+    transition: none;
+  }
 }
 
 .last-cell {
@@ -336,6 +392,11 @@ kbd {
 .path-info {
   font-size: 0.82rem;
   color: var(--muted);
+}
+
+.path-info.note {
+  color: #a996ff;
+  font-weight: 600;
 }
 
 .dot-white,
@@ -520,18 +581,6 @@ kbd {
   background: rgba(0, 0, 0, 0.32);
 }
 
-.pause-banner {
-  margin: 0 0 12px;
-  padding: 9px 14px;
-  border-radius: var(--radius-sm);
-  background: rgba(124, 92, 255, 0.14);
-  border: 1px solid rgba(124, 92, 255, 0.45);
-  color: var(--accent-2);
-  text-align: center;
-  font-weight: 600;
-  font-size: 0.9rem;
-}
-
 .movelist {
   background: var(--panel);
   border: 1px solid var(--border);
@@ -613,9 +662,64 @@ kbd {
   font-size: 0.82rem;
 }
 
+/* ---------------- Confirm dialog ---------------- */
+
+.confirm {
+  width: min(360px, calc(100vw - 32px));
+  padding: 0;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+.confirm::backdrop {
+  background: rgba(8, 10, 14, 0.6);
+}
+.confirm-box {
+  padding: 20px;
+}
+.confirm h2 {
+  margin: 0 0 6px;
+  font-size: 1.1rem;
+}
+.confirm p {
+  margin: 0 0 18px;
+  color: var(--muted);
+  font-size: 0.92rem;
+}
+.confirm-actions {
+  display: flex;
+  gap: 8px;
+}
+.confirm-actions button {
+  flex: 1;
+  min-height: 44px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.confirm-actions .danger {
+  background: #b3392a;
+  border-color: #b3392a;
+  color: white;
+  font-weight: 600;
+}
+
 /* ---------------- Responsive ---------------- */
 
-@media (max-width: 860px) {
+/* Touch: the wall confirm bar is taller than the line it replaces; leave room for it. */
+@media (any-pointer: coarse) {
+  .app.in-game {
+    --chrome: 176px;
+  }
+}
+
+/* One column when narrow — except a phone on its side, which has width but no height. */
+@media (max-width: 600px), (max-width: 860px) and (orientation: portrait) {
+  .game {
+    max-width: calc(var(--board) + 30px);
+  }
   .play-area {
     grid-template-columns: 1fr;
   }
@@ -625,7 +729,8 @@ kbd {
 }
 
 @media (max-width: 480px) {
-  .app {
+  .app,
+  .app.in-game {
     padding: 12px 10px 32px;
   }
   .title {

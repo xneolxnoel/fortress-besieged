@@ -61,6 +61,18 @@ jump towards the board edge; like most implementations we treat the edge as a wa
 allowed). The rulebook has the first move drawn by lot — the start menu's "Random" colour does
 that (`Settings.randomSide`, resolved in `useGame.newGame`).
 
+## Layout and motion
+
+- The board is sized from the window height (`--board` = `--vh` − `--chrome` in `styles.css`), so
+  the whole board shows without scrolling. **Anything added above or below the board must be added
+  to `--chrome`**. Messages belong in Board's `note` line, which replaces the step counts instead
+  of taking new space; the touch confirm bar replaces that line too.
+- Pawns are positioned with a CSS transform on `.pawn-group` (viewBox units as px) so moves slide;
+  `.wall` animates on mount only. Both take 0.24s — keep them under `MIN_AI_THINK_MS` (300).
+  `prefers-reduced-motion` turns them off.
+- New game and Menu ask first (`ConfirmDialog`) when a game is in progress.
+- Menu choices have titles only, no sub-text (`scripts/verify-ui.mjs` checks this).
+
 ## Verification
 
 - `npm test`, `npm run build` — must stay green.
