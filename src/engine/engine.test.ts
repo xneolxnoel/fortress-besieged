@@ -138,6 +138,81 @@ describe('pawn movement', () => {
   })
 })
 
+describe('rules: face-to-face and wall placement details', () => {
+  it('does not jump an opponent that is behind a wall', () => {
+    // A wall between the two pawns: no jump, no sidestep, and no step into the wall.
+    const s = stateWith({ white: { x: 4, y: 4 }, black: { x: 4, y: 5 }, walls: [[4, 4, 'H']] })
+    const dests = pawnDestinations(s, 'white').map(key).sort()
+    expect(dests).toEqual(['3,4', '4,3', '5,4'])
+  })
+
+  it('offers no diagonal while the straight jump is open', () => {
+    const s = stateWith({ white: { x: 4, y: 4 }, black: { x: 4, y: 5 } })
+    const dests = pawnDestinations(s, 'white').map(key)
+    expect(dests).not.toContain('3,5')
+    expect(dests).not.toContain('5,5')
+  })
+
+  it('sidesteps only to the side that is not walled off', () => {
+    // Wall behind black (blocks the jump) and a wall on black's left: only the right is open.
+    const s = stateWith({
+      white: { x: 4, y: 4 },
+      black: { x: 4, y: 5 },
+      walls: [
+        [4, 5, 'H'],
+        [3, 5, 'V'],
+      ],
+    })
+    const dests = pawnDestinations(s, 'white').map(key)
+    expect(dests).toContain('5,5')
+    expect(dests).not.toContain('3,5')
+    expect(dests).not.toContain('4,6')
+  })
+
+  it('jumps sideways and backwards too, not just towards the goal', () => {
+    const side = stateWith({ white: { x: 4, y: 4 }, black: { x: 5, y: 4 } })
+    expect(pawnDestinations(side, 'white').map(key)).toContain('6,4')
+    const back = stateWith({ white: { x: 4, y: 4 }, black: { x: 4, y: 3 } })
+    expect(pawnDestinations(back, 'white').map(key)).toContain('4,2')
+  })
+
+  it('lets a wall pass through the gap between two walls placed end to end', () => {
+    // Walls are two squares long and stop short of the groove crossing at each end, so a
+    // perpendicular wall can run through the point where two of them meet.
+    const w = createWalls()
+    setWall(w, 0, 3, 'H')
+    setWall(w, 2, 3, 'H')
+    expect(canPlaceWallGeometry(w, 1, 3, 'V')).toBe(true)
+    // …but not through the middle of either one.
+    expect(canPlaceWallGeometry(w, 0, 3, 'V')).toBe(false)
+    expect(canPlaceWallGeometry(w, 2, 3, 'V')).toBe(false)
+  })
+
+  it('forbids sealing in either pawn, including the mover\'s own', () => {
+    const s = stateWith({ white: { x: 0, y: 0 }, black: { x: 8, y: 8 }, walls: [[0, 0, 'V']] })
+    // Same wall, whoever is to move: White would be shut in.
+    expect(isWallLegal({ ...s, turn: 'white' }, 0, 1, 'H')).toBe(false)
+    expect(isWallLegal({ ...s, turn: 'black' }, 0, 1, 'H')).toBe(false)
+  })
+
+  it('a long detour is legal as long as some way through remains', () => {
+    // A row of walls across the board that leaves one gap at the far right.
+    const s = stateWith({ walls: [[0, 3, 'H'], [2, 3, 'H'], [4, 3, 'H']] })
+    expect(isWallLegal(s, 6, 3, 'H')).toBe(true) // gap of one column left at x = 8
+    const sealed = stateWith({ walls: [[0, 3, 'H'], [2, 3, 'H'], [4, 3, 'H'], [6, 3, 'H']] })
+    // The last opening is the edge between (8,3) and (8,4); the only wall that reaches it
+    // overlaps the previous one, and a vertical wall cannot close a vertical step.
+    expect(canPlaceWallGeometry(sealed.walls, 7, 3, 'H')).toBe(false)
+  })
+
+  it('starts with pawns centred on their base lines, ten walls each, White to move', () => {
+    const s = initialState()
+    expect(s.positions).toEqual({ white: { x: 4, y: 0 }, black: { x: 4, y: 8 } })
+    expect(s.wallsLeft).toEqual({ white: 10, black: 10 })
+    expect(s.turn).toBe('white')
+  })
+})
+
 describe('move generation', () => {
   it('yields 131 legal moves from the start (3 pawn + 128 walls)', () => {
     expect(legalMoves(initialState()).length).toBe(131)

@@ -35,11 +35,16 @@ describe('AI self-play', () => {
     expect(winner(final)).not.toBeNull()
   }, 30000)
 
-  it('normal emits only legal moves (bounded probe)', () => {
-    // Normal runs iterative deepening with a ~2000ms budget per move, so a full game is too slow
-    // for a test. A handful of plies is enough to exercise the search + engine loop and prove
-    // every emitted move is legal; easy vs easy above covers termination.
-    const final = play({ white: 'normal', black: 'normal' }, 6)
-    expect(final.history.length).toBeGreaterThan(0)
-  }, 30000)
+  it('normal vs normal finishes a legal, complete game', () => {
+    const final = play({ white: 'normal', black: 'normal' }, 400)
+    expect(isTerminal(final)).toBe(true)
+    expect(winner(final)).not.toBeNull()
+  }, 60000)
+
+  it('hard emits only legal moves (bounded probe)', () => {
+    // Hard thinks for seconds per move, so a full game is too slow for a test. A few plies are
+    // enough to exercise the timed search; the games above cover termination.
+    const final = play({ white: 'hard', black: 'hard' }, 4)
+    expect(final.history.length).toBe(4)
+  }, 60000)
 })

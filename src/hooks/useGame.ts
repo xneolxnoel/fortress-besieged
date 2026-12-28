@@ -163,6 +163,8 @@ export function useGame(): UseGame {
     reqIdRef.current = 0
     setThinking(false)
     setPaused(false)
+    // "Random" colour: draw who plays White (and therefore moves first) afresh for every game.
+    if (s.mode === 'ai' && s.randomSide) s = { ...s, aiSide: Math.random() < 0.5 ? 'white' : 'black' }
     setSettings(s)
     setState(initialState())
     setStarted(true)

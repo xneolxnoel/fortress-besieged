@@ -10,11 +10,7 @@ Vitest · SVG board · Web Worker AI. Never use the name "Quoridor" anywhere (co
    ellipses under pawns. Flat fills were removed from CSS — tiles/walls/pawns use `fill="url(#…)"`
    attributes; keep it that way (CSS class fills would override the attributes).
 
-2. **Difficulty remap** (`src/ai/ai.ts`): keys unchanged (`easy|normal|hard`), behaviors shifted —
-   Easy = depth-2 negamax, Normal = old Hard (`searchIterative(state, 8, 2000)`), Hard =
-   `searchIterative(state, 10, 4000, 3)`. The old greedy/random Easy was deleted. Tests use explicit
-   timeouts (Hard takes ~4s/move); `integration.test.ts` plays full games only at Easy, with a
-   bounded legal-move probe for Normal.
+2. **Difficulty remap** — superseded by the AI rewrite below (keys are still `easy|normal|hard`).
 
 3. **Mobile fixes**:
    - Header (`GameScreen.tsx`, `styles.css`): one line always — `nowrap`, buttons `flex:none`, headline
@@ -27,6 +23,43 @@ Vitest · SVG board · Web Worker AI. Never use the name "Quoridor" anywhere (co
      right after a worker (AI) commit. Don't move it back to a React `onPointerDown` prop.
    - `onPointerLeave` ignores leaves while `awaitConfirm` is set — a stray mouse pointerleave (parked
      cursor + layout shift) used to wipe touch previews.
+
+## AI (rewritten; `src/ai/`)
+
+- `position.ts` — the search's own compact, mutable board (typed arrays, make/unmake, Zobrist
+  hash). It duplicates the rules in `src/engine`; the test "search core agrees with the rules
+  engine" compares the two on random positions. Any rule change must be made in both places.
+- `search.ts` — `Searcher`: iterative-deepening PVS, TT, killers/history, LMR. Walls are picked by
+  effect: only walls crossing an edge on some shortest path (the DAG) can change a distance, so
+  those are searched and only those need a path search for legality; the root tries every legal
+  wall. Walls that slow the opponent are listed even when they cost the mover as much — leaving
+  them out produced false "forced win" scores.
+- `heuristic.ts` — `evalRace(dMe, dOpp, wMe, wOpp)`: path difference + tempo + walls in hand
+  (250 centi-steps for the last wall down to 100 for the tenth), and a decided-race score once a
+  side has no walls.
+- `ai.ts` — levels are just limits: Easy depth 2, Normal depth 4, Hard 3 s. Measured against the
+  previous AI: Easy is level with old Easy, Normal is level with old Hard (and instant), Hard
+  beat old Hard 14–4 at full thinking time (18 games).
+- Root-only "no marking time" rule (`barredPawnMoves`): between wall placements the engine never
+  steps back onto a visited square and makes at most two non-progress pawn moves.
+
+Lessons that cost time — read before tuning:
+- **Do not tune the evaluation by self-play alone.** Results are not transitive: a low wall value
+  (150→80) beat every higher setting head-to-head yet lost ~1 game in 5 to the previous, much
+  shallower AI, which simply kept its walls. Test candidates against an opponent of a different
+  style too (the previous AI is `src/ai/` at commit `1a9bb61`).
+- Match results swing by ±5 games per 100 between runs; don't read anything into less.
+- Tried and dropped (both measured worse): a "path fragility" eval term (distance if the opponent
+  gets one perfectly timed wall), and re-searching waiting moves two plies deeper.
+- `bench/` holds the match tooling and the measurements; see `bench/README.md`.
+
+## Rules
+
+Checked against the published rulebook of the original board game: board, walls, pawn moves,
+jump and sidestep, wall legality and the win condition all match. The rulebook is silent on a
+jump towards the board edge; like most implementations we treat the edge as a wall (sidestep
+allowed). The rulebook has the first move drawn by lot — the start menu's "Random" colour does
+that (`Settings.randomSide`, resolved in `useGame.newGame`).
 
 ## Verification
 

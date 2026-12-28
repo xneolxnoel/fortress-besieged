@@ -1,8 +1,9 @@
 import { describe, it, expect } from 'vitest'
 import { chooseMove } from './ai'
-import { evaluate } from './heuristic'
-import { childHash, hashState } from './search'
-import { applyMove, createWalls, initialState, isTerminal, legalMoves } from '../engine'
+import { evalRace, evaluate, DEFAULT_EVAL, DECIDED, MATE_THRESHOLD } from './heuristic'
+import { Position, decodeMove, encodeMove } from './position'
+import { Searcher } from './search'
+import { applyMove, createWalls, initialState, isTerminal, legalMoves, playerDistance, stateFromHistory } from '../engine'
 import type { GameState, Move } from '../engine'
 
 const moveKey = (m: Move): string =>
@@ -23,78 +24,157 @@ function fresh(white: [number, number], black: [number, number]): GameState {
   }
 }
 
+/** Build a state from a move list in the app's notation ("e2", "d3h", "c4v"). */
+function fromNotation(moves: string): GameState {
+  const list: Move[] = []
+  moves.split(/\s+/).forEach((tok, i) => {
+    const player = i % 2 === 0 ? 'white' : 'black'
+    const x = tok.charCodeAt(0) - 97
+    const y = Number(tok[1]) - 1
+    if (tok.length === 2) list.push({ type: 'pawn', player, to: { x, y } })
+    else list.push({ type: 'wall', player, x, y, orientation: tok[2] === 'h' ? 'H' : 'V' })
+  })
+  return stateFromHistory(list)
+}
+
+/** Deterministic pseudo-random stream so failures reproduce. */
+function lcg(seed: number): () => number {
+  let s = seed
+  return () => (s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff
+}
+
 describe('AI', () => {
   it('always returns a legal move from the starting position', () => {
     const start = initialState()
     for (const level of ['easy', 'normal', 'hard'] as const) {
       expect(isLegal(start, chooseMove(start, level))).toBe(true)
     }
-    // Normal (~2000ms) and Hard (~4000ms) run iterative deepening to their full budget here.
   }, 15000)
 
-  it('normal and hard take an immediate win', () => {
+  it('every level takes an immediate win, without thinking it over', () => {
     const s = fresh([4, 7], [4, 1]) // white one step from the goal
-    for (const level of ['normal', 'hard'] as const) {
+    for (const level of ['easy', 'normal', 'hard'] as const) {
+      const t = Date.now()
       const move = chooseMove(s, level)
-      expect(move.type).toBe('pawn')
-      if (move.type === 'pawn') expect(move.to).toEqual({ x: 4, y: 8 })
+      expect(move).toEqual({ type: 'pawn', player: 'white', to: { x: 4, y: 8 } })
+      expect(Date.now() - t).toBeLessThan(500)
     }
-  }, 15000)
+  })
 
-  it('hard does not hand the opponent a one-move win when it can block', () => {
-    // Opponent (black) is one step from its goal at row 0; it is NOT hard's turn here — instead
-    // verify the bot returns a legal, non-suicidal-looking move and runs within a sane budget.
-    // Hard iterative-deepens up to depth 10 with a ~4000ms budget, so allow generous headroom.
+  it('hard stays within its time budget', () => {
     const s = fresh([4, 4], [4, 1])
     const start = Date.now()
     const move = chooseMove(s, 'hard')
-    const elapsed = Date.now() - start
     expect(isLegal(s, move)).toBe(true)
-    expect(elapsed).toBeLessThan(9000) // hard should finish well under this even at depth 10
+    expect(Date.now() - start).toBeLessThan(5000)
   }, 15000)
 
-  it('hard walls to stay alive when it cannot win a pure race', () => {
-    // White is 8 steps out, black only 2, white to move — white cannot outrun black, so the only
-    // way to stay alive is to place a wall that delays black. A linear path-difference eval ties
-    // "walk and let black advance" with "wall and hold black" at a shallow search horizon, and the
-    // bot used to blunder into the walk ~half the time. The near-goal threat term makes walling the
-    // clear pick. Assert it places a wall (any wall), not a pawn move.
-    const s = fresh([4, 0], [4, 2])
-    expect(chooseMove(s, 'hard').type).toBe('wall')
+  it('blocks with a wall when the opponent is one step from winning', () => {
+    // Black is one step from its goal edge and it is White's move: every pawn move loses on the
+    // spot, so the only moves that do not lose immediately are walls across Black's last step.
+    const s = fresh([4, 0], [4, 1])
+    for (const level of ['easy', 'normal', 'hard'] as const) {
+      const move = chooseMove(s, level)
+      expect(move.type).toBe('wall')
+      const after = applyMove(s, move)
+      // The wall must actually stop the step: Black can no longer reach row 0 in one move.
+      const blackWinsNow = legalMoves(after).some((m) => m.type === 'pawn' && m.to.y === 0)
+      expect(blackWinsNow).toBe(false)
+    }
   }, 15000)
 
-  it('evaluation counts a wall deficit as behind even when ahead in raw distance', () => {
-    // White is one step from the goal, Black eight steps out — the raw race favors White — but
-    // White has spent 9 walls (1 left) to Black's 8. Black can easily seal White's last step and
-    // win, so White is effectively behind. A weak wall term used to rate this as winning for White;
-    // with walls valued as a race-deciding resource the eval must read negative for the side to move.
-    const s: GameState = {
-      positions: { white: { x: 4, y: 7 }, black: { x: 4, y: 8 } },
-      wallsLeft: { white: 1, black: 8 },
-      walls: createWalls(),
-      turn: 'white',
-      history: [],
-      status: 'playing',
+  it('sees a wall that slows both sides when nothing better stops the opponent', () => {
+    // From a real game. Black (no walls left) is two steps from home; White is twelve away with
+    // six walls. The wall that holds Black up here (b2h) also lengthens White's own path by as
+    // much, so it "gains" nothing — and an earlier version of the search skipped such walls. It
+    // then announced a forced win for Black that did not exist, and lost.
+    const line =
+      'f1 f9 e1 c8v e2 f8 e3 f7 e4 f6 e5 f5 e6 f4 e7 d7h f7 f7h g7 h7h f7 e6v f6 f5h g6 g5v g7 f3 ' +
+      'h7 f2 f1h g4h h6 f3v i6 e2 d1h d2 c2v d3 i5 d4 c4v d5 i4 d6 i3 c6 i2 c6v h2 c5 h1 c4 g1'
+    const blackToMove = fromNotation(line)
+    const whiteToMove = fromNotation(line + ' c3')
+    expect(playerDistance('black', whiteToMove.positions.black, whiteToMove.walls)).toBe(2)
+    expect(whiteToMove.wallsLeft).toEqual({ white: 6, black: 0 })
+
+    const forBlack = new Searcher().think(blackToMove, { maxDepth: 8, timeMs: Infinity, randomize: false })
+    expect(forBlack.score).toBeLessThan(MATE_THRESHOLD) // no forced win here
+
+    const forWhite = new Searcher().think(whiteToMove, { maxDepth: 6, timeMs: Infinity, randomize: false })
+    expect(forWhite.score).toBeGreaterThan(-MATE_THRESHOLD) // and White is not lost
+    const reply = decodeMove(forWhite.move, 'white')
+    expect(reply.type).toBe('wall')
+    const after = applyMove(whiteToMove, reply)
+    expect(playerDistance('black', after.positions.black, after.walls)).toBeGreaterThan(2)
+  }, 30000)
+
+  it('does not mark time: no stepping back, and no third move that makes no progress', () => {
+    // No wall has been placed, so nothing on the board has changed since White set off. White
+    // has drifted sideways twice (e2 → d2 → c2) while Black walked. It may not go back to d2, and
+    // having already spent two moves without getting closer, its next pawn move must advance.
+    const s = fromNotation('e2 e8 d2 e7 c2 e6')
+    for (const level of ['easy', 'normal', 'hard'] as const) {
+      const move = chooseMove(s, level)
+      if (move.type === 'pawn') expect(move.to).toEqual({ x: 2, y: 2 }) // c3, the only step forward
     }
-    expect(evaluate(s)).toBeLessThan(0)
+    // After one sideways move it may still turn towards another route, but not retrace its steps.
+    const once = fromNotation('e2 e8 d2 e7')
+    for (const level of ['easy', 'normal', 'hard'] as const) {
+      const move = chooseMove(once, level)
+      if (move.type === 'pawn') expect(move.to).not.toEqual({ x: 4, y: 1 })
+    }
+  }, 30000)
+
+  it('evaluation: walls in hand are worth something, and a wall-less race is decided by counting', () => {
+    const p = DEFAULT_EVAL
+    // Same race, more walls in hand → better.
+    expect(evalRace(5, 5, 6, 3, p)).toBeGreaterThan(evalRace(5, 5, 3, 3, p))
+    expect(evalRace(5, 5, 3, 6, p)).toBeLessThan(evalRace(5, 5, 3, 3, p))
+    // The opponent is out of walls and I am clearly ahead on the move: a decided win, however
+    // many walls I have left.
+    expect(evalRace(4, 6, 0, 0, p)).toBeGreaterThan(DECIDED)
+    // I am out of walls and clearly behind: a decided loss, even though the opponent's wall
+    // count would otherwise only be worth a few steps.
+    expect(evalRace(8, 4, 0, 1, p)).toBeLessThan(-DECIDED)
+    // The start position is level apart from the first-move advantage.
+    expect(evaluate(initialState())).toBe(p.tempo)
   })
 
-  it('transposition table is correctness-preserving: incremental hash matches a full re-hash', () => {
-    // The TT keys positions by Zobrist hash, updated incrementally as moves are applied. If the
-    // incremental hash ever drifts from a fresh hash of the same state, the TT would conflate
-    // different positions and return wrong values — so this invariant is the whole ballgame.
-    let s = initialState()
-    let h = hashState(s)
-    let seed = 12345
-    const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff)
-    for (let i = 0; i < 50 && !isTerminal(s); i++) {
-      const ms = legalMoves(s)
-      const m = ms[Math.floor(rnd() * ms.length)]
-      h = childHash(h.hi, h.lo, s, m) // incremental, computed from the pre-move state
-      s = applyMove(s, m)
-      const full = hashState(s)
-      expect(h.hi).toBe(full.hi)
-      expect(h.lo).toBe(full.lo)
+  it('search core agrees with the rules engine: legal moves, hashing, make/unmake', () => {
+    // The search runs on its own compact board (position.ts) and only tests the walls that cross
+    // a shortest path for legality. If that shortcut, the incremental hash, or the jump rules ever
+    // drift from the rules engine, the AI would play illegal moves or mix up positions.
+    const rnd = lcg(42)
+    const searcher = new Searcher()
+    for (let g = 0; g < 25; g++) {
+      let s = initialState()
+      const pos = new Position()
+      pos.load(s)
+      for (let i = 0; i < 80 && !isTerminal(s); i++) {
+        const legal = legalMoves(s)
+        const want = legal.map(encodeMove).sort((a, b) => a - b)
+        const got = searcher.legalMoves(s).sort((a, b) => a - b)
+        expect(got).toEqual(want)
+
+        // Wall-heavy random play, so the board fills up and enclosure cases actually occur.
+        const walls = legal.filter((m) => m.type === 'wall')
+        const pawns = legal.filter((m) => m.type === 'pawn')
+        const pool = walls.length > 0 && rnd() < 0.6 ? walls : pawns
+        const m = pool[Math.floor(rnd() * pool.length)]
+        const code = encodeMove(m)
+        expect(decodeMove(code, m.player)).toEqual(m)
+
+        const before = [pos.hashHi, pos.hashLo]
+        pos.unmake(code, pos.make(code))
+        expect([pos.hashHi, pos.hashLo]).toEqual(before)
+
+        pos.make(code)
+        s = applyMove(s, m)
+        if (isTerminal(s)) break // the rules engine does not pass the turn after a win
+        const reloaded = new Position()
+        reloaded.load(s)
+        expect([pos.hashHi, pos.hashLo]).toEqual([reloaded.hashHi, reloaded.hashLo])
+        expect(Array.from(pos.blocked)).toEqual(Array.from(reloaded.blocked))
+      }
     }
-  })
+  }, 30000)
 })

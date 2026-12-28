@@ -9,6 +9,8 @@ export interface Settings {
   difficulty: Difficulty
   /** Color the AI controls when mode === 'ai'. */
   aiSide: Player
+  /** When mode === 'ai': draw the colours (and so who moves first) at random for each new game. */
+  randomSide?: boolean
 }
 
 export const DEFAULT_SETTINGS: Settings = {

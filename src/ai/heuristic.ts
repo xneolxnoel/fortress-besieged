@@ -1,45 +1,71 @@
 // Position evaluation, from the perspective of the player to move (negamax convention).
-// The dominant feature is the difference in shortest-path-to-goal lengths; a small wall-count
-// advantage and a goal-edge reachability term refine it without ever overriding the path.
+//
+// Scores are integers in "centi-steps": 100 = one step of race advantage. The evaluation is a pure
+// function of four numbers — both shortest-path lengths and both wall counts — which lets the
+// search score a leaf without touching the board again.
 
-import { opponent, playerPathInfo } from '../engine'
-import { type GameState } from '../engine'
+import { opponent, playerDistance, type GameState } from '../engine'
 
-/** Large sentinel for terminal (won/lost) positions; must exceed any static eval magnitude. */
-export const MATE = 100000
+/** Score of a win at the root; a win found `ply` moves deep scores `MATE - ply`. */
+export const MATE = 30000
+/** Scores beyond this magnitude are forced wins/losses (mate distances), not evaluations. */
+export const MATE_THRESHOLD = 29000
+/** Base score of a race that walls can no longer change (see `evalRace`). */
+export const DECIDED = 10000
 
-const WALL_WEIGHT = 2 // walls are the race-deciding resource: a well-placed one extends the
-//   opponent's path by ~2 steps, and the player who keeps walls for the endgame wins close races.
-//   Undervaluing it made the bot squander all its walls early (on walls the opponent simply went
-//   around), then end up wall-less and doomed — ahead in raw distance but losing once the
-//   opponent's retained walls are counted. 2.0 makes a wall deficit read as "behind".
-const REACH_WEIGHT = 0.15 // per reachable-goal-cell advantage — a robustness tie-breaker
-// Near-goal "threat": being close to your own goal is good; the opponent being close to theirs is
-// an emergency. This is shaped (1/(d+1)) so a one-step difference right at the goal edge matters
-// far more than one in the middle of the board. Without it a linear path-diff eval ties "walk and
-// let the opponent advance" with "wall and hold them" at a shallow horizon — so the bot would
-// sometimes walk into a loss it could feel coming if the eval were threat-aware.
-const THREAT_WEIGHT = 3
+export interface EvalParams {
+  /** wallValue[n] = worth of holding n walls. Marginal value falls as the stock grows. */
+  wallValue: readonly number[]
+  /** Worth of having the move in an otherwise level race. */
+  tempo: number
+}
 
-export function evaluate(state: GameState): number {
+function wallTable(first: number, last: number): number[] {
+  // Cumulative table from a linearly falling marginal value: the first wall in hand is worth
+  // `first`, the tenth `last`.
+  const out = [0]
+  for (let n = 1; n <= 10; n++) out.push(Math.round(out[n - 1] + first + ((last - first) * (n - 1)) / 9))
+  return out
+}
+
+// Wall values were set by match play, not by feel. The last walls in hand are worth far more than
+// the first: a side with no walls cannot answer anything, and late in the game the board is so
+// built up that one wall often adds many steps. Valued lower (150 → 80), the engine dumped its
+// walls early for a big race lead and was then walled in at leisure — it lost about one game in
+// five to a much shallower opponent that simply kept its walls. Valued flat and high it hoards.
+export const DEFAULT_EVAL: EvalParams = {
+  wallValue: wallTable(250, 100),
+  tempo: 50,
+}
+
+export function makeEvalParams(firstWall: number, tenthWall: number, tempo: number): EvalParams {
+  return { wallValue: wallTable(firstWall, tenthWall), tempo }
+}
+
+/**
+ * Evaluate for the side to move.
+ * @param dMe  my shortest path to my goal edge
+ * @param dOpp the opponent's shortest path
+ * @param wMe  my walls in hand
+ * @param wOpp the opponent's walls in hand
+ */
+export function evalRace(dMe: number, dOpp: number, wMe: number, wOpp: number, p: EvalParams): number {
+  // Once a side is out of walls it can no longer slow the other down, so the race is settled by
+  // counting. I move first, so I arrive first when dMe <= dOpp; the extra step of margin covers
+  // the one tempo a pawn jump can gain when the two paths meet.
+  if (wOpp === 0 && dMe < dOpp) return DECIDED + 100 * (dOpp - dMe) - dMe
+  if (wMe === 0 && dOpp < dMe - 1) return -(DECIDED + 100 * (dMe - dOpp) - dOpp)
+  return 100 * (dOpp - dMe) + p.tempo + p.wallValue[wMe] - p.wallValue[wOpp]
+}
+
+/** Static evaluation of a rules-engine state (used by tests and for debugging). */
+export function evaluate(state: GameState, params: EvalParams = DEFAULT_EVAL): number {
   const me = state.turn
   const opp = opponent(me)
-  const mine = playerPathInfo(me, state.positions[me], state.walls)
-  const theirs = playerPathInfo(opp, state.positions[opp], state.walls)
-
+  const dMe = playerDistance(me, state.positions[me], state.walls)
+  const dOpp = playerDistance(opp, state.positions[opp], state.walls)
   // Enclosure can't arise in legal play, but guard anyway.
-  if (!Number.isFinite(mine.distance)) return -MATE
-  if (!Number.isFinite(theirs.distance)) return MATE
-
-  const pathScore = theirs.distance - mine.distance
-  // Walls are a finite, late-deciding resource; keeping more than your opponent is worth ~2 race
-  // steps each. The weight stays constant so the bot is never deterred from spending a wall on a
-  // crucial block (the path/threat gain of a real block always exceeds 2).
-  const wallScore = WALL_WEIGHT * (state.wallsLeft[me] - state.wallsLeft[opp])
-  // Robustness: the more of your goal edge you can still reach, the harder you are to wall off.
-  const reachScore = REACH_WEIGHT * (mine.goalReach - theirs.goalReach)
-  // Threat: closeness to the goal edge counts disproportionately (1/(d+1) is steep near d=0).
-  const threatScore = THREAT_WEIGHT * (1 / (mine.distance + 1) - 1 / (theirs.distance + 1))
-
-  return pathScore + wallScore + reachScore + threatScore
+  if (!Number.isFinite(dMe)) return -MATE
+  if (!Number.isFinite(dOpp)) return MATE
+  return evalRace(dMe, dOpp, state.wallsLeft[me], state.wallsLeft[opp], params)
 }
